@@ -15,7 +15,7 @@ Assistant entities automatically - no per-unit YAML, no register list, no MQTT.
 
 [![Open in Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=nic6911&repository=ha-nilan-ventilation&category=integration)
 
-> **Status:** 0.2.0. The matching ESPHome component is on `main`.
+> **Status:** 0.2.1. The matching ESPHome component is on `main`.
 > CTS602 is validated on real hardware; CTS602 Light and CTS400 are implemented
 > from the Nilan Modbus documentation and need field reports.
 

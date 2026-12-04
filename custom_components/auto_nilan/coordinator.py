@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import timedelta
 import inspect
+import json
 import logging
 from typing import Any
 
@@ -35,6 +36,7 @@ from .const import (
     CONF_PASSWORD,
     DOMAIN,
     MANUFACTURER,
+    SERVICE_REQUEST_TOPOLOGY,
     TEXT_SENSOR_SUFFIXES,
     TEXT_STATUS,
     TEXT_TOPOLOGY,
@@ -78,6 +80,8 @@ class NilanCoordinator(DataUpdateCoordinator[dict[str, float]]):
         self.services: dict[str, UserService] = {}
         self._text_keys: dict[int, str] = {}
         self._subscribed = False
+        self._chunk_parts: dict[str, int] = {}
+        self._chunk_data: dict[str, dict[int, str]] = {}
 
         self._platforms: dict[str, tuple[Callable, PointEntityFactory]] = {}
         self._platform_entities: dict[str, dict[str, list[Entity]]] = {}
@@ -136,6 +140,19 @@ class NilanCoordinator(DataUpdateCoordinator[dict[str, float]]):
             self.client.subscribe_states(self._on_state)
             self._subscribed = True
         self._async_register_device()
+        await self._async_request_topology()
+
+    async def _async_request_topology(self) -> None:
+        """Ask the firmware to republish topology, including chunked payloads."""
+        self._chunk_data.pop(TEXT_TOPOLOGY, None)
+        self._chunk_parts.pop(TEXT_TOPOLOGY, None)
+        service = self.services.get(SERVICE_REQUEST_TOPOLOGY)
+        if service is None:
+            return
+        try:
+            await self.client.execute_service(service, {})
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Could not request Nilan topology: %s", err)
 
     @staticmethod
     def classify_text_sensor(info: TextSensorInfo) -> str | None:
@@ -199,6 +216,8 @@ class NilanCoordinator(DataUpdateCoordinator[dict[str, float]]):
             return
         self._subscribed = False
         self.online = False
+        self._chunk_data.clear()
+        self._chunk_parts.clear()
         self.async_set_updated_data(self.values)
         _LOGGER.warning("ESPHome connection closed (%s); scheduling reconnect", event)
         if self._reconnect_task is None or self._reconnect_task.done():
@@ -209,6 +228,8 @@ class NilanCoordinator(DataUpdateCoordinator[dict[str, float]]):
             return
         self._subscribed = False
         self.online = False
+        self._chunk_data.clear()
+        self._chunk_parts.clear()
         self.async_set_updated_data(self.values)
         _LOGGER.warning("ESPHome connection stopped; reconnecting")
         if self._reconnect_task is None or self._reconnect_task.done():
@@ -235,12 +256,47 @@ class NilanCoordinator(DataUpdateCoordinator[dict[str, float]]):
         payload = getattr(state, "state", None)
         if not payload:
             return
+        payload = self._assemble_chunk(kind, payload)
+        if payload is None:
+            return
         if kind == TEXT_TOPOLOGY:
             self._handle_topology(payload)
         elif kind == TEXT_VALUES:
             self._handle_values(payload)
         elif kind == TEXT_STATUS:
             self._handle_status(payload)
+
+    @callback
+    def _assemble_chunk(self, kind: str, payload: str) -> str | None:
+        """Return the full payload once all chunks of a split state arrive."""
+        if not payload.startswith('{"part":'):
+            self._chunk_data.pop(kind, None)
+            self._chunk_parts.pop(kind, None)
+            return payload
+        try:
+            chunk = json.loads(payload)
+            part = int(chunk["part"])
+            parts = int(chunk["parts"])
+            data = str(chunk["data"])
+        except (TypeError, ValueError, KeyError):
+            _LOGGER.warning("Invalid Nilan %s chunk", kind)
+            return None
+        if parts <= 0 or part < 0 or part >= parts:
+            _LOGGER.warning("Invalid Nilan %s chunk %s/%s", kind, part, parts)
+            return None
+
+        if self._chunk_parts.get(kind) != parts or part == 0:
+            self._chunk_parts[kind] = parts
+            self._chunk_data[kind] = {}
+        chunks = self._chunk_data.setdefault(kind, {})
+        chunks[part] = data
+        if len(chunks) < parts:
+            return None
+
+        full = "".join(chunks[index] for index in range(parts))
+        self._chunk_data.pop(kind, None)
+        self._chunk_parts.pop(kind, None)
+        return full
 
     @callback
     def _handle_topology(self, payload: str) -> None:

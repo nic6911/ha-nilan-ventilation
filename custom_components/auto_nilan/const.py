@@ -23,6 +23,7 @@ TEXT_SENSOR_SUFFIXES: dict[str, str] = {
 SERVICE_WRITE_POINT = "nilan_write_point"
 SERVICE_COMMISSION = "nilan_commission"
 SERVICE_RESET_ALARM = "nilan_reset_alarm"
+SERVICE_REQUEST_TOPOLOGY = "nilan_request_topology"
 
 MANUFACTURER = "Nilan"
 
